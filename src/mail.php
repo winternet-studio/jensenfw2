@@ -14,7 +14,10 @@ class mail {
 		$cfg['only_enforce_for_other_domains'] = true;  //True = the mailer will allow to use any email address for the above domain as actual sender, but always use the above address for any other domain. False = always use the above address (only effective if above is set)
 
 		// Alternative mailers
-		$cfg['use_mailer'] = false;  //Options: 'swiftmailer', 'url' or false (= using standard mail() function)
+		$cfg['use_mailer'] = false;  //Options: 'symfonymailer', 'swiftmailer', 'url' or false (= using standard mail() function)
+
+		// Symfony Mailer options (requires symfony/mailer to be autoloadable)
+		$cfg['symfony_mailer_transport'] = '';  //DSN string (eg. 'smtp://user:pass@smtp.example.com:587') or a Symfony\Component\Mailer\Transport\TransportInterface instance
 
 		// Swift Mailer options
 		$cfg['swiftmailer_path'] = '';  //full path to composer autoload (if using composer), or the include file like this: '.../swift_required.php'
@@ -23,7 +26,7 @@ class mail {
 		$cfg['swift_user'] = '';
 		$cfg['swift_pass'] = '';
 		$cfg['swift_encryption'] = false;  //'ssl', 'tls' or false (server must support the encryption if used - check with stream_get_transports() )
-		$cfg['swift_fail_log'] = false;  //file to which email addresses which fail will be logged (set to false to disable logging)
+		$cfg['swift_fail_log'] = false;  //file to which email addresses which fail will be logged (set to false to disable logging). Also used by Symfony Mailer.
 
 		// URL mailer options (if 'use_mailer'='url'): instead of sending the email directly, its details are POSTed to a remote URL which is then responsible for actually sending it
 		$cfg['url_mailer_endpoint'] = false;  //URL to POST the email details to
@@ -168,6 +171,8 @@ class mail {
 		$cfg = core::get_class_defaults(__CLASS__);
 		$cfg = core::run_hooks('jfw.send_email_config', $cfg, $fromemail, $fromname, $to, $fsubj, $options);
 
+		$uses_mailer_library = in_array($cfg['use_mailer'], ['swiftmailer', 'symfonymailer'], true);  //these take recipients as [email => name] instead of a formatted string
+
 		// Other preparations
 		if (is_array($to)) {
 			if (!@$to[1] && !@$to['multiple']) {
@@ -181,7 +186,7 @@ class mail {
 						if (strpos($curr_recip['email'], "\n") !== false || strpos($curr_recip['name'], "\n") !== false) {  // Prohibit exploits attempting header injection
 							core::system_error('An invalid recipient name or email address was found when trying to send email.');
 						}
-						if ($cfg['use_mailer'] == 'swiftmailer') {
+						if ($uses_mailer_library) {
 							$arr_recipients[$curr_recip['email']] = $curr_recip['name'];
 						} else {
 							$arr_recipients[] = '"'. str_replace('"', '', $curr_recip['name']) .'" <'. $curr_recip['email'] .'>';
@@ -195,7 +200,7 @@ class mail {
 					} else {
 						core::system_error('Email address for a recipient was not specified when trying to send email.', ['Recips' => print_r($to, true) ]);
 					}
-					if ($cfg['use_mailer'] != 'swiftmailer') {
+					if (!$uses_mailer_library) {
 						$recipient = implode(', ', $arr_recipients);
 					}
 				}
@@ -205,7 +210,7 @@ class mail {
 				}
 				$arr_recipients = [$to[1] => $to[0]];
 				$arr_recipients_log = [$arr_recipients];  //to unify the format
-				if ($cfg['use_mailer'] != 'swiftmailer') {
+				if (!$uses_mailer_library) {
 					$recipient = '"'. str_replace('"', '', $to[0]) .'" <'. $to[1] .'>';
 				}
 			}
@@ -217,7 +222,7 @@ class mail {
 				core::system_error('Invalid recipient address for sending email.');
 			}
 			$arr_recipients = [$to];
-			if (!$cfg['use_mailer'] == 'swiftmailer') {
+			if (!$uses_mailer_library) {
 				$recipient = $to;
 			}
 		}
@@ -270,7 +275,7 @@ class mail {
 				require_once($cfg['swiftmailer_path']);
 
 				// Create message
-				$message = \Swift_Message::newInstance();
+				$message = new \Swift_Message();
 				$message->setSubject($fsubj);
 				$message->setFrom([$fromemail => $fromname]);
 				$message->setTo($arr_recipients);
@@ -333,7 +338,7 @@ class mail {
 							if (!$attmfile['filename']) {
 								core::system_error('Missing file name for inline attached file.', ['File' => print_r($attmfile, true) ]);
 							}
-							$message->attach(\Swift_Attachment::newInstance($attmfile['content'], $attmfile['filename']));
+							$message->attach(new \Swift_Attachment($attmfile['content'], $attmfile['filename']));
 							$eff_attached_files[] = $attmfile['filename'];
 						} else {
 							$filename = basename($attmfile);
@@ -358,34 +363,8 @@ class mail {
 					$message->setBody($htmlbody, 'text/html');
 
 					// Automatically make a plain text version if none exists
-					// SAME CODE AS BELOW
 					if (!$femailbody) {
-						$femailbody = $htmlbody;
-						$femailbody = str_replace(["\t", "\r"], ['', ''], $femailbody);
-						$femailbody = preg_replace('|<head.*/head>|is'.(mb_internal_encoding() == 'UTF-8' ? 'u' : ''), '', $femailbody);
-						$femailbody = html_entity_decode($femailbody);
-						$femailbody = str_replace(chr(160), ' ', $femailbody);  //convert nbsp to normal
-						$femailbody = str_ireplace('<p', "\n\n<p", $femailbody);
-						$femailbody = str_ireplace('</p>', "\n\n", $femailbody);
-						$femailbody = str_ireplace('<br/>', "\n", $femailbody);
-						$femailbody = str_ireplace('<td', " | <td", $femailbody);
-						$femailbody = str_ireplace('<tr', "------------------------\n<tr", $femailbody);
-						$femailbody = str_ireplace('</tr>', "\n\n", $femailbody);
-						$femailbody = str_ireplace('<div', "\n\n<div", $femailbody);
-						$femailbody = str_ireplace('</div>', "\n\n", $femailbody);
-						$femailbody = preg_replace('|<a.*href=["\'](.*)["\'].*>(.*)</a>|U'.(mb_internal_encoding() == 'UTF-8' ? 'u' : ''), '$2 [[[$1]]]', $femailbody);  //extract links
-						$femailbody = strip_tags($femailbody);
-						$femailbody = str_replace(['[[[', ']]]'], ['<', '>'], $femailbody);  //for links
-						$femailbody = preg_replace("/^[ |\t]+|[ |\t]+$/m".(mb_internal_encoding() == 'UTF-8' ? 'u' : ''), "", $femailbody);  //trim whitespace (and |) at the start and the end of each line
-						while (strpos($femailbody, "\n\n\n") !== false) {
-							$femailbody = str_replace("\n\n\n", "\n\n", $femailbody);  //remove unnecessary line-breaks
-						}
-						while (strpos($femailbody, "------------------------\n\n------------------------\n\n") !== false) {
-							$femailbody = str_replace("------------------------\n\n------------------------\n\n", "------------------------\n\n", $femailbody);  //remove all double row lines
-						}
-						$femailbody = trim($femailbody);
-						$femailbody = str_replace("\n", "\r\n", $femailbody);
-						$femailbody = $fsubj ."\r\n\r\n!! Please switch to HTML view to read this message. !!\r\n\r\n". trim($femailbody);  //put the subject first since some mail readers use the plain text view to show a one-line preview of the email (eg. Zimbra)
+						$femailbody = self::html_to_plain_text($htmlbody, $fsubj);
 					}
 
 					$message->addPart($femailbody, 'text/plain');
@@ -402,7 +381,7 @@ class mail {
 				}
 
 				// Create a transport
-				$transport = \Swift_SmtpTransport::newInstance($cfg['swift_host'], $cfg['swift_port'], $cfg['swift_encryption']);
+				$transport = new \Swift_SmtpTransport($cfg['swift_host'], $cfg['swift_port'], $cfg['swift_encryption']);
 				if ($cfg['swift_user']) {
 					$transport->setUsername($cfg['swift_user']);
 				}
@@ -411,7 +390,7 @@ class mail {
 				}
 
 				// Send the message
-				$mailer = \Swift_Mailer::newInstance($transport);
+				$mailer = new \Swift_Mailer($transport);
 
 				if (@$options['enable_debugging']) {
 					// Debugging: output the SMTP communication
@@ -433,28 +412,113 @@ class mail {
 
 				// Error handling
 				if ((!empty($failed_recips) || $mailexception)) {
-					$log  = "=======================================\r\n";
-					$log .= date('Y-m-d H:i:s') .":\r\n\r\n";
-					if (!empty($failed_recips)) {
-						$log .= print_r($failed_recips, true) ."\r\n\r\n";
-					}
-					if ($mailexception) {
-						$log .= $mailexception ."\r\n\r\n";
-					}
-					$log .= 'Subj: '. $fsubj ."\r\n\r\n";
-					$log .= "See error log table for details.\r\n";
-					if ($cfg['swift_fail_log']) {
-						file_put_contents($cfg['swift_fail_log'], $log, FILE_APPEND);
-					}
-					if ($cfg['call_url_on_error']) {
-						network::get_url_post($cfg['call_url_on_error'], ['mailsubj' => 'Email error at '. @$_SERVER['HTTP_HOST'] . @$_SERVER['REQUEST_URI'], 'mailbody' => $log]);
-					}
-					core::system_error('Sorry, an error occured while trying to send the email.', ['Exception msg' => $mailexception, 'Failed recips' => print_r($failed_recips, true)], ['xnotify' => false]);  //avoid endless loop
+					self::handle_mailer_failure($cfg, $fsubj, $mailexception, $failed_recips);
 				}
 
 				unset($mailer);
 				unset($transport);
 				unset($headers);
+				unset($message);
+
+			} elseif ($cfg['use_mailer'] == 'symfonymailer') {
+				//==============================================================================
+				//     Symfony Mailer
+				//==============================================================================
+				$message = new \Symfony\Component\Mime\Email();
+				$message->subject($fsubj);
+				$message->from(new \Symfony\Component\Mime\Address($fromemail, (string) $fromname));
+				$message->to(...self::to_symfony_addresses($arr_recipients));
+				if ($bounce_email_addr && @$options['bounce_to_sender'] !== 'SKIP' && $cfg['bounce_addr'] !== 'SKIP') {
+					$message->returnPath($bounce_email_addr);
+				}
+				if (isset($options['reply_to'])) {
+					$message->replyTo($options['reply_to']);
+				}
+				if (!empty($options['cc'])) {
+					$cc_list = (is_string($options['cc']) ? array_map('trim', explode(',', $options['cc'])) : $options['cc']);
+					$message->cc(...self::to_symfony_addresses($cc_list));
+					$str_cc = self::address_list_to_string($cc_list);  //used later
+				}
+				if (!empty($options['bcc'])) {
+					$bcc_list = (is_string($options['bcc']) ? array_map('trim', explode(',', $options['bcc'])) : $options['bcc']);
+					$message->bcc(...self::to_symfony_addresses($bcc_list));
+					$str_bcc = self::address_list_to_string($bcc_list);  //used later
+				}
+
+				// Attach files
+				$eff_attached_files = [];
+				foreach ($options['attach_files'] as $attmfile) {
+					if (is_array($attmfile) && array_key_exists('filename', $attmfile) && array_key_exists('content', $attmfile)) {
+						if (!$attmfile['filename']) {
+							core::system_error('Missing file name for inline attached file.', ['File' => print_r($attmfile, true) ]);
+						}
+						$message->attach($attmfile['content'], $attmfile['filename']);
+						$eff_attached_files[] = $attmfile['filename'];
+					} else {
+						$filename = basename($attmfile);
+						if (is_file($attmfile)) {
+							$message->attachFromPath($attmfile);
+							$eff_attached_files[] = $filename;
+						} else {
+							// Write in message that we could not find the file
+							$femailbody = "WARNING: The file ". $filename ." should have been attached to this mail but could not be found. Please contact sender if you need this file.\r\n\r\n". $femailbody;
+							if ($htmlbody) {
+								$htmlbody = "<p>WARNING: The file <b>". $filename ."</b> should have been attached to this mail but could not be found. Please contact sender if you need this file.</p>\r\n\r\n". $htmlbody;
+							}
+							$eff_attached_files[] = 'MISSING:'. $filename;
+						}
+					}
+				}
+
+				// Set body
+				if ($htmlbody) {
+					$message->html($htmlbody);
+					if (!$femailbody) {
+						$femailbody = self::html_to_plain_text($htmlbody, $fsubj);
+					}
+				}
+				$message->text($femailbody);
+
+				// Add extra headers
+				foreach ($options['extra_headers'] as $cheader_name => $cheader_value) {
+					$message->getHeaders()->addTextHeader(trim($cheader_name), trim($cheader_value));
+				}
+
+				if (@$options['enable_debugging']) {
+					echo '<pre>';
+					echo htmlentities($message->toString());
+					echo '</pre>';
+				}
+
+				$transport = $cfg['symfony_mailer_transport'];
+				if (is_string($transport)) {
+					$transport = \Symfony\Component\Mailer\Transport::fromDsn($transport);
+				}
+
+				$mailexception = null;
+				$failed_recips = [];  //Symfony Mailer either accepts all recipients or throws
+				$smtp_debug = '';
+				try {
+					$sent_message = $transport->send($message);
+					$success_recip_count = count($sent_message->getEnvelope()->getRecipients());
+					$smtp_debug = $sent_message->getDebug();
+				} catch (\Exception $e) {
+					$mailexception = $e->getMessage();
+					if ($e instanceof \Symfony\Component\Mailer\Exception\TransportExceptionInterface) {
+						$smtp_debug = $e->getDebug();
+					}
+				}
+
+				if (@$options['enable_debugging']) {
+					echo '<pre>'. htmlentities($smtp_debug) .'</pre>';
+				}
+
+				// Error handling
+				if ($mailexception) {
+					self::handle_mailer_failure($cfg, $fsubj, $mailexception, $failed_recips);
+				}
+
+				unset($transport);
 				unset($message);
 
 			} elseif ($cfg['use_mailer'] == 'url') {
@@ -632,34 +696,8 @@ class mail {
 					if ($htmlbody) {
 						$has_alternative = true;
 						// Automatically make a plain text version if none exists
-						// SAME CODE AS ABOVE
 						if (!$femailbody) {
-							$femailbody = $htmlbody;
-							$femailbody = str_replace(["\t", "\r"], ['', ''], $femailbody);
-							$femailbody = preg_replace('|<head.*/head>|is'.(mb_internal_encoding() == 'UTF-8' ? 'u' : ''), '', $femailbody);
-							$femailbody = html_entity_decode($femailbody);
-							$femailbody = str_replace(chr(160), ' ', $femailbody);  //convert nbsp to normal
-							$femailbody = str_ireplace('<p', "\n\n<p", $femailbody);
-							$femailbody = str_ireplace('</p>', "\n\n", $femailbody);
-							$femailbody = str_ireplace('<br/>', "\n", $femailbody);
-							$femailbody = str_ireplace('<td', " | <td", $femailbody);
-							$femailbody = str_ireplace('<tr', "------------------------\n<tr", $femailbody);
-							$femailbody = str_ireplace('</tr>', "\n\n", $femailbody);
-							$femailbody = str_ireplace('<div', "\n\n<div", $femailbody);
-							$femailbody = str_ireplace('</div>', "\n\n", $femailbody);
-							$femailbody = preg_replace('|<a.*href=["\'](.*)["\'].*>(.*)</a>|U'.(mb_internal_encoding() == 'UTF-8' ? 'u' : ''), '$2 [[[$1]]]', $femailbody);  //extract links
-							$femailbody = strip_tags($femailbody);
-							$femailbody = str_replace(['[[[', ']]]'], ['<', '>'], $femailbody);  //for links
-							$femailbody = preg_replace("/^[ |\t]+|[ |\t]+$/m".(mb_internal_encoding() == 'UTF-8' ? 'u' : ''), "", $femailbody);  //trim whitespace (and |) at the start and the end of each line
-							while (strpos($femailbody, "\n\n\n") !== false) {
-								$femailbody = str_replace("\n\n\n", "\n\n", $femailbody);  //remove unnecessary line-breaks
-							}
-							while (strpos($femailbody, "------------------------\n\n------------------------\n\n") !== false) {
-								$femailbody = str_replace("------------------------\n\n------------------------\n\n", "------------------------\n\n", $femailbody);  //remove all double row lines
-							}
-							$femailbody = trim($femailbody);
-							$femailbody = str_replace("\n", "\r\n", $femailbody);
-							$femailbody = $fsubj ."\r\n\r\n!! Please switch to HTML view to read this message. !!\r\n\r\n". trim($femailbody);  //put the subject first since some mail readers use the plain text view to show a one-line preview of the email (eg. Zimbra)
+							$femailbody = self::html_to_plain_text($htmlbody, $fsubj);
 						}
 					}
 				}
@@ -1016,7 +1054,7 @@ class mail {
 				$dblog .= "\r\n***** HTML version ************************************************************\r\n" . $htmlbody;
 			}
 
-			if ($cfg['use_mailer'] == 'swiftmailer') {
+			if ($uses_mailer_library) {
 				$send_status = 'SuccessRecipCount:'. $success_recip_count .' FailedRecips:'. implode(', ', (array) $failed_recips);
 			} else {
 				$send_status = 'EmailWasSent:'. $email_was_sent .' MailResult:'. $mailresult .'';
@@ -1032,10 +1070,101 @@ class mail {
 		}
 
 		$result = [
-			'success_recip_count' => $success_recip_count,  //only when Swift Mailer is used
+			'success_recip_count' => $success_recip_count,  //only when Swift Mailer or Symfony Mailer is used
 			'emaillog_rawID' => $emaillog_rawID,
 		];
 		return $result;
+	}
+
+	/**
+	 * Make a plain text version of an HTML email body
+	 *
+	 * @param string $htmlbody
+	 * @param string $fsubj : Mail subject, put first since some mail readers use the plain text view to show a one-line preview of the email (eg. Zimbra)
+	 * @return string
+	 */
+	public static function html_to_plain_text($htmlbody, $fsubj) {
+		$text = $htmlbody;
+		$text = str_replace(["\t", "\r"], ['', ''], $text);
+		$text = preg_replace('|<head.*/head>|is'.(mb_internal_encoding() == 'UTF-8' ? 'u' : ''), '', $text);
+		$text = html_entity_decode($text);
+		$text = str_replace(chr(160), ' ', $text);  //convert nbsp to normal
+		$text = str_ireplace('<p', "\n\n<p", $text);
+		$text = str_ireplace('</p>', "\n\n", $text);
+		$text = str_ireplace('<br/>', "\n", $text);
+		$text = str_ireplace('<td', " | <td", $text);
+		$text = str_ireplace('<tr', "------------------------\n<tr", $text);
+		$text = str_ireplace('</tr>', "\n\n", $text);
+		$text = str_ireplace('<div', "\n\n<div", $text);
+		$text = str_ireplace('</div>', "\n\n", $text);
+		$text = preg_replace('|<a.*href=["\'](.*)["\'].*>(.*)</a>|U'.(mb_internal_encoding() == 'UTF-8' ? 'u' : ''), '$2 [[[$1]]]', $text);  //extract links
+		$text = strip_tags($text);
+		$text = str_replace(['[[[', ']]]'], ['<', '>'], $text);  //for links
+		$text = preg_replace("/^[ |\t]+|[ |\t]+$/m".(mb_internal_encoding() == 'UTF-8' ? 'u' : ''), "", $text);  //trim whitespace (and |) at the start and the end of each line
+		while (strpos($text, "\n\n\n") !== false) {
+			$text = str_replace("\n\n\n", "\n\n", $text);  //remove unnecessary line-breaks
+		}
+		while (strpos($text, "------------------------\n\n------------------------\n\n") !== false) {
+			$text = str_replace("------------------------\n\n------------------------\n\n", "------------------------\n\n", $text);  //remove all double row lines
+		}
+		$text = trim($text);
+		$text = str_replace("\n", "\r\n", $text);
+		return $fsubj ."\r\n\r\n!! Please switch to HTML view to read this message. !!\r\n\r\n". trim($text);
+	}
+
+	/**
+	 * Log, report and raise error when sending through Swift Mailer or Symfony Mailer failed
+	 */
+	private static function handle_mailer_failure($cfg, $fsubj, $mailexception, $failed_recips) {
+		$log  = "=======================================\r\n";
+		$log .= date('Y-m-d H:i:s') .":\r\n\r\n";
+		if (!empty($failed_recips)) {
+			$log .= print_r($failed_recips, true) ."\r\n\r\n";
+		}
+		if ($mailexception) {
+			$log .= $mailexception ."\r\n\r\n";
+		}
+		$log .= 'Subj: '. $fsubj ."\r\n\r\n";
+		$log .= "See error log table for details.\r\n";
+		if ($cfg['swift_fail_log']) {
+			file_put_contents($cfg['swift_fail_log'], $log, FILE_APPEND);
+		}
+		if ($cfg['call_url_on_error']) {
+			network::get_url_post($cfg['call_url_on_error'], ['mailsubj' => 'Email error at '. @$_SERVER['HTTP_HOST'] . @$_SERVER['REQUEST_URI'], 'mailbody' => $log]);
+		}
+		core::system_error('Sorry, an error occured while trying to send the email.', ['Exception msg' => $mailexception, 'Failed recips' => print_r($failed_recips, true)], ['xnotify' => false]);  //avoid endless loop
+	}
+
+	/**
+	 * Convert a list of addresses in the format [email => name] and/or [email] to Symfony Mime Address objects
+	 *
+	 * @return \Symfony\Component\Mime\Address[]
+	 */
+	private static function to_symfony_addresses($list) {
+		$addresses = [];
+		foreach ($list as $key => $value) {
+			if (is_numeric($key)) {
+				$addresses[] = new \Symfony\Component\Mime\Address($value);
+			} else {
+				$addresses[] = new \Symfony\Component\Mime\Address($key, (string) $value);
+			}
+		}
+		return $addresses;
+	}
+
+	/**
+	 * Convert a list of addresses in the format [email => name] and/or [email] to a comma-separated string
+	 */
+	public static function address_list_to_string($list) {
+		$output = [];
+		foreach ($list as $key => $value) {
+			if (is_numeric($key)) {
+				$output[] = $value;
+			} else {
+				$output[] = '"'. $value .'" <'. $key .'>';
+			}
+		}
+		return implode(', ', $output);
 	}
 
 	/**

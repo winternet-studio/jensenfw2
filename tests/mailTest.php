@@ -34,6 +34,46 @@ final class mailTest extends TestCase {
 		return [];
 	}
 
+	public static function provideSymfonyMailerConfig($class_name_short) {
+		if ($class_name_short == 'mail') {
+			return [
+				'use_mailer' => 'symfonymailer',
+				'symfony_mailer_transport' => 'null://null',
+			];
+		}
+		return [];
+	}
+
+	public function testSendEmailUsingSymfonyMailer() {
+		core::$userconfig = [self::class, 'provideSymfonyMailerConfig'];
+
+		ob_start();
+		$result = mail::send_email('sender@example.com', 'Sender Name', ['Recipient Name', 'recipient@example.com'], 'Test subject', '', '<p>Test <b>HTML</b> body</p>', [
+			'cc' => 'cc1@example.com, cc2@example.com',
+			'bcc' => ['bcc1@example.com' => 'Bcc Person'],
+			'reply_to' => 'replyto@example.com',
+			'attach_files' => [
+				['filename' => 'test.txt', 'content' => 'Attached content'],
+			],
+			'extra_headers' => [
+				'X-Test-Header' => 'TestValue',
+			],
+			'enable_debugging' => true,
+		]);
+		$debugOutput = html_entity_decode(ob_get_clean());
+
+		$this->assertSame(4, $result['success_recip_count']);  //To + 2 Cc + Bcc
+
+		$this->assertStringContainsString('Subject: Test subject', $debugOutput);
+		$this->assertStringContainsString('From: Sender Name <sender@example.com>', $debugOutput);
+		$this->assertStringContainsString('To: Recipient Name <recipient@example.com>', $debugOutput);
+		$this->assertStringContainsString('Cc: cc1@example.com, cc2@example.com', $debugOutput);
+		$this->assertStringContainsString('Reply-To: replyto@example.com', $debugOutput);
+		$this->assertStringContainsString('X-Test-Header: TestValue', $debugOutput);
+		$this->assertStringContainsString('filename=test.txt', $debugOutput);
+		$this->assertStringContainsString('Please switch to HTML view', $debugOutput);  //auto-generated plain text version
+	}
+
 	public function testSendEmailUsingUrlMailer() {
 		if (!$this->isInternetAvailable()) {
 			$this->markTestSkipped('No internet connection to httpbin.org.');
