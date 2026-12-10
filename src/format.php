@@ -122,7 +122,7 @@ class format {
 					$value = $options['td_callback']($row, $name, $value);
 				}
 				if (empty($options['skip_html_encoding']) || (is_array(@$options['skip_html_encoding']) && !in_array($name, @$options['skip_html_encoding']))) {
-					$value = nl2br(htmlentities($value));
+					$value = nl2br(htmlentities((string) $value));
 				}
 ?>
 				<td><?= $value ?></td>

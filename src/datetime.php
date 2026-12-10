@@ -255,7 +255,7 @@ class datetime {
 			} else {
 				// MySQL timestamp
 				if (@$options['smart_general_guide'] && strlen($mysql_or_unix_timestamp) <= 10 && @$options['hour_adjustment'] !== false) {
-					$mysql_or_unix_timestamp .= ' '. ($options['hour_adjustment'] ? $options['hour_adjustment'] : 12) .':00:00';   //set a date like "2017-06-17" to be at eg. noon instead of midnight so that the general guide usually feels more correct
+					$mysql_or_unix_timestamp .= ' '. (@$options['hour_adjustment'] ? $options['hour_adjustment'] : 12) .':00:00';   //set a date like "2017-06-17" to be at eg. noon instead of midnight so that the general guide usually feels more correct
 				}
 				if (@$options['input_timezone']) {
 					$mysql_or_unix_timestamp = $mysql_or_unix_timestamp .' '. $options['input_timezone'];
